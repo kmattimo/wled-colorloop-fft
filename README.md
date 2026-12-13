@@ -89,6 +89,21 @@ It backs up `cfg.json` and `presets.json` to `~\wled-backups` first. The effect'
 assigned at boot (WLED gives usermod effects the next free slot), so it can change when
 WLED adds effects; the script re-points presets that used the old ID.
 
+## Local builds (fast iteration)
+
+```powershell
+.\tools\build.ps1 -Flash      # build stock WLED + this usermod, OTA-flash wled.klfm.me
+```
+
+Keeps a WLED checkout at the release tag in `~\wled-build\wled` (outside this repo: the
+usermod is linked as a whole folder, so a WLED tree inside it would be compiled twice).
+Uncommitted edits to `colorloop_fft.cpp` are included. First build ~2 min, then ~25 s.
+Needs PlatformIO (`~\.platformio`), git and Node.js.
+
+The device must accept uploads from your computer: in WLED 16 untick
+*Config > Security & Updates > Only allow update from same network/WiFi* if the computer
+is on another subnet/VLAN.
+
 ## Upgrading WLED itself
 
 Nothing to merge. If a WLED release changes the effect API, the daily build fails
