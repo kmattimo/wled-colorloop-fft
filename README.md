@@ -14,32 +14,52 @@ the whole strip is one colour. It needs the `audioreactive` usermod for real inp
 | Release Time (c1) | how slowly the light recovers after a hit | 160 |
 | React Speed (c2) | how much bass speeds up the colour cycle | 64 |
 
-### Colorloop Pulse / Colorloop Pulse W (v2)
+### Colorloop Pulse and Colorloop Bass (v2)
 
-Same idea, rebuilt for subtle, controllable results. Differences from v1:
-- reacts to **beats** (a jump above the band's own ~1 s average), not to loudness, so a
-  sustained bassline or a loud track doesn't hold the light down;
-- you choose the **frequency band**;
-- attack/release are real times, so they feel the same at any FPS;
-- smooth floating-point envelope (no coarse 8-bit steps on slow fades);
-- uses the segment's palette if one is selected, otherwise a rainbow.
+Two effects on one engine, rebuilt for subtle, controllable results:
+- **Colorloop Pulse** reacts to **hits**. It tracks the band's recent floor (follows dips
+  down fast, creeps up slowly) and recent peak, and reacts to where the level sits between
+  them. Dense tracks keep working, because the floor sits in the small dips between kicks.
+- **Colorloop Bass** follows the band **level**, like v1: loud bass dims the light.
+  Its defaults copy v1's feel: eases into the bass (~0.3 s) and snaps back (~45 ms).
 
-| Control | Pulse | Pulse W |
-| --- | --- | --- |
-| Colour speed (sx) | colour-loop speed (same scale as v1) | same |
-| Depth (ix) | how far the light dips (or flashes); low = subtle | same |
-| Release (c1) | fade-back time, 30 ms - 3 s (160 ~ 0.5 s) | same |
-| Custom 2 (c2) | **Attack**: 5 - 500 ms (40 ~ 10 ms) | **White mix**: adds W for softer, pastel colours |
-| Band (c3) | frequency band, see below | same |
-| Flash (o1) | brighten on beats instead of dipping | same |
-| Wide band (o2) | use band - 1 .. band + 1 | same |
-| Beats nudge colour (o3) | colour loop speeds up during hits | same |
+Both: real-time attack/release (same feel at any FPS), smooth floating-point envelope,
+palette support (rainbow if no palette is selected), white mix from the primary colour.
+
+| Control | Meaning | Pulse default | Bass default |
+| --- | --- | --- | --- |
+| Colour speed (sx) | colour-loop speed (same scale as v1) | 64 | 64 |
+| Depth (ix) | how far the light dips; low = subtle | 210 | 180 |
+| Release (c1) | fade-back time, 30 ms - 3 s, exponential (130 ~ 0.3 s, 190 ~ 0.9 s) | 130 | 20 |
+| Attack (c2) | ease-in time, 5 - 500 ms, exponential (190 ~ 0.15 s, 230 ~ 0.3 s) | 190 | 230 |
+| Band (c3) | frequency band, see below | 0 | 0 |
+| Hold white (o1) | keep the white channel at full; only the colour dips | off | off |
+| Wide band (o2) | use band - 1 .. band + 1 | off | off |
+| Beats/Bass nudge colour (o3) | colour loop speeds up with the reaction | on | on |
+| Primary colour W | white mix: softer, pastel colours on RGBW | | |
+
+Usermod setting (Config > Usermods > Colorloop Pulse), Pulse only:
+**Beat threshold**, 0-100 % of the floor-to-peak range a hit must exceed (default 10).
+Raise it if Pulse chases more than the kick.
+
+Live values for tuning: `/json/info` > `u` > `Colorloop lvl/floor/peak/drive/env %`
+(main segment), e.g. `curl http://wled.klfm.me/json/info`.
 
 The Band slider runs 0-31; every 2 steps is one of audioreactive's 16 bands (at its
 default 22 kHz sampling): 0-1 = 43-86 Hz (sub-bass), 2-3 = 86-129, 4-5 = 129-216,
 6-7 = 216-301, 8-9 = 301-430, 10-11 = 430-560, 12-13 = 560-818, 14-15 = 818-1120,
 16-17 = 1.1-1.4 kHz, 18-19 = 1.4-1.9 kHz, 20-21 = 1.9-2.4 kHz, 22-23 = 2.4-3 kHz,
 24-25 = 3-3.7 kHz, 26-27 = 3.7-4.5 kHz, 28-29 = 4.5-7.1 kHz, 30-31 = 7.1-9.3 kHz.
+
+### Tuning notes (2026-12-12, basement strip, INMP441, AGC normal)
+
+- The mic doesn't saturate: AGC (gain ~0.4x with music on) and square-root scaling keep
+  band 0 around 20-80 %. "Stops reacting after a beat or two" on dense tracks was the old
+  1-second-average baseline catching up; the floor/peak tracker fixed it.
+- A fast attack in dip mode reads as visible stepping; ~0.15 s (Attack 190) is smooth.
+- Release longer than the beat spacing (~0.5 s at 120 BPM) keeps the light from ever
+  recovering; ~0.3 s (Release 130) works for most music.
+- Wide band (43-129 Hz) also catches basslines; band 0 alone tracks the kick better.
 
 v1 note: since WLED 16, rainbow effects take their white channel from the segment's
 primary colour. If v1 looks washed out on RGBW, set the primary colour's W to 0.

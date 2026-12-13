@@ -77,28 +77,36 @@ static const char _data_FX_MODE_COLORLOOP_FFT[] PROGMEM =
 
 
 /*
- * Colorloop Pulse (v2): two variants sharing one engine.
+ * Colorloop Pulse and Colorloop Bass (v2), one engine:
  *
  *   1. Pick a frequency band (Custom 3 = band 0-15, Wide = band +/- 1).
- *   2. Beat detection: compare the band's level to its own slow average (~1 s), so the
- *      light reacts to kicks and onsets, not to how loud the track is. A sustained
- *      bassline or a loud passage doesn't hold the light down.
- *   3. Envelope: rises with the attack time, falls with the release time. Times are in
- *      real milliseconds, so they feel the same at any FPS setting.
- *   4. Brightness = 1 - depth * envelope (dip), or brightens instead with "Flash".
- *   5. Colour: rainbow loop (or the segment's palette, if one is selected), at a speed
- *      that is also time-based. "Beats nudge colour" speeds the loop up during hits.
- *
- * "Attack" variant: Custom 2 = attack time, pure colours (white channel off).
- * "White" variant:  Custom 2 = white mix (RGBW: adds the W channel for softer, pastel
- *                   colours), attack fixed at ~15 ms.
+ *   2. Drive (0..1):
+ *      Pulse: reacts to hits. Tracks the band's recent floor (follows dips down fast,
+ *             creeps up slowly) and recent peak (jumps up fast, decays slowly), and uses
+ *             where the level sits between them. Dense tracks keep working because the
+ *             floor sits in the small dips between kicks. Usermod setting "Beat threshold"
+ *             (% of the floor-to-peak range) ignores small bumps.
+ *      Bass:  follows the band level directly, like the original Colorloop (FFT).
+ *   3. Envelope: rises with the attack time, falls with the release time, in real
+ *      milliseconds (same feel at any FPS).
+ *   4. Brightness = 1 - depth * envelope.
+ *   5. Colour: rainbow loop (or the segment's palette), time-based speed; "Beats nudge
+ *      colour" speeds it up with the envelope. White mix = W of the primary colour;
+ *      "Hold white" keeps W at full while the colour dips.
  */
 struct PulseState {
   uint32_t lastMs;
   float hue;    // 0..256 position on the colour wheel
   float env;    // 0..1 envelope
-  float avg;    // 0..1 slow average of the band level (beat baseline)
+  float floor;  // 0..1 recent floor of the band level (Pulse)
+  float peak;   // 0..1 recent peak of the band level (Pulse)
 };
+
+// Usermod setting, 0-100: % of the floor-to-peak range a hit must exceed (Pulse only).
+static uint8_t pulseBeatThreshold = 10;
+
+// Last values seen by the effect on the main segment, published in /json/info for tuning.
+static float dbgLevel = 0.0f, dbgFloor = 0.0f, dbgPeak = 0.0f, dbgDrive = 0.0f, dbgEnv = 0.0f;
 
 // Map a 0-255 slider to a time constant between lo and hi ms, exponentially,
 // so small values give fine control over short times.
@@ -106,12 +114,15 @@ static float sliderToMs(uint8_t v, float lo, float hi) {
   return lo * powf(hi / lo, v / 255.0f);
 }
 
-static void colorloopPulse(bool whiteVariant) {
+// Exponential approach factor for a time constant
+static inline float approach(float dt, float tauMs) { return 1.0f - expf(-dt / tauMs); }
+
+static void colorloopEngine(bool bassMode) {
   if (!SEGENV.allocateData(sizeof(PulseState))) { SEGMENT.fill(SEGCOLOR(0)); return; }
   PulseState *st = reinterpret_cast<PulseState*>(SEGENV.data);
   const uint32_t now = strip.now;
   if (SEGENV.call == 0) {
-    st->lastMs = now; st->hue = 0.0f; st->env = 0.0f; st->avg = 0.0f;
+    st->lastMs = now; st->hue = 0.0f; st->env = 0.0f; st->floor = 0.0f; st->peak = 0.0f;
   }
   float dt = float(now - st->lastMs);
   if (dt > 100.0f) dt = 100.0f;   // after a pause/stall, don't jump
@@ -133,24 +144,34 @@ static void colorloopPulse(bool whiteVariant) {
     level = fft[band] / 255.0f;
   }
 
-  // --- 2. beat detection against a ~1 s average ---
-  st->avg += (level - st->avg) * (1.0f - expf(-dt / 1000.0f));
-  float drive = (level - st->avg) / 0.35f;        // a jump of ~35% of full scale = full hit
+  // --- 2. drive ---
+  float drive;
+  if (bassMode) {
+    drive = level;
+  } else {
+    // floor: down fast (30 ms), up slow (1.5 s); peak: up fast (30 ms), down slow (2 s)
+    st->floor += (level - st->floor) * approach(dt, level < st->floor ? 30.0f : 1500.0f);
+    st->peak  += (level - st->peak)  * approach(dt, level > st->peak  ? 30.0f : 2000.0f);
+    float range = st->peak - st->floor;
+    if (range < 0.10f) range = 0.10f;             // quiet passages: don't amplify noise
+    const float threshold = pulseBeatThreshold / 100.0f;
+    drive = ((level - st->floor) / range - threshold) / (1.0f - threshold + 0.001f);
+  }
   if (drive < 0.0f) drive = 0.0f;
   if (drive > 1.0f) drive = 1.0f;
 
   // --- 3. envelope with real-time attack/release ---
-  const float attackMs  = whiteVariant ? 15.0f : sliderToMs(SEGMENT.custom2, 5.0f, 500.0f);
+  const float attackMs  = sliderToMs(SEGMENT.custom2, 5.0f, 500.0f);
   const float releaseMs = sliderToMs(SEGMENT.custom1, 30.0f, 3000.0f);
-  const float tau = (drive > st->env) ? attackMs : releaseMs;
-  st->env += (drive - st->env) * (1.0f - expf(-dt / tau));
+  st->env += (drive - st->env) * approach(dt, drive > st->env ? attackMs : releaseMs);
+
+  if (strip.getCurrSegmentId() == strip.getMainSegmentId()) {
+    dbgLevel = level; dbgFloor = st->floor; dbgPeak = st->peak; dbgDrive = drive; dbgEnv = st->env;
+  }
 
   // --- 4. brightness ---
-  const float depth = SEGMENT.intensity / 255.0f;
-  float bri = SEGMENT.check1 ? (1.0f - depth) + depth * st->env   // Flash
-                             : 1.0f - depth * st->env;            // Dip
+  float bri = 1.0f - (SEGMENT.intensity / 255.0f) * st->env;
   if (bri < 0.0f) bri = 0.0f;
-  if (bri > 1.0f) bri = 1.0f;
 
   // --- 5. colour ---
   // Base rate matches the original effect at 42 FPS: ((speed/4)+2)/256 wheel steps per frame.
@@ -158,38 +179,37 @@ static void colorloopPulse(bool whiteVariant) {
   if (SEGMENT.check3) rate *= 1.0f + 4.0f * st->env;              // beats nudge colour
   st->hue += rate * dt;
   while (st->hue >= 256.0f) st->hue -= 256.0f;
-  const uint8_t pos = uint8_t(st->hue);
 
   uint32_t c;
   if (SEGMENT.palette) {
-    c = SEGMENT.color_from_palette(pos, false, true, 0);
+    c = SEGMENT.color_from_palette(uint8_t(st->hue), false, true, 0);
   } else {
     CRGBW rgb = CHSV32(uint16_t(st->hue * 256.0f), 255, 255);     // 16-bit hue: smooth slow loops
     c = rgb.color32;
   }
-  uint8_t r = R(c), g = G(c), b = B(c), w = 0;
-  if (whiteVariant) {
-    // Mix in the white channel; pull RGB down a little so total light stays similar.
-    const uint8_t mix = SEGMENT.custom2;
-    w = mix;
-    const uint8_t keep = 255 - (mix >> 1);
-    r = scale8(r, keep); g = scale8(g, keep); b = scale8(b, keep);
-  }
+  // White mix from the primary colour's W; pull RGB down a little so total light stays similar.
+  const uint8_t mix = W(SEGCOLOR(0));
+  const uint8_t keep = 255 - (mix >> 1);
   const uint16_t k = uint16_t(bri * 256.0f);                      // 0..256
-  r = (r * k) >> 8; g = (g * k) >> 8; b = (b * k) >> 8; w = (w * k) >> 8;
+  uint8_t r = (scale8(R(c), keep) * k) >> 8;
+  uint8_t g = (scale8(G(c), keep) * k) >> 8;
+  uint8_t b = (scale8(B(c), keep) * k) >> 8;
+  uint8_t w = SEGMENT.check1 ? mix : uint8_t((mix * k) >> 8);    // Hold white
   SEGMENT.fill(RGBW32(r, g, b, w));
 }
 
-static void mode_colorloop_pulse(void)       { colorloopPulse(false); }
-static void mode_colorloop_pulse_white(void) { colorloopPulse(true); }
+static void mode_colorloop_pulse(void) { colorloopEngine(false); }
+static void mode_colorloop_bass(void)  { colorloopEngine(true); }
 
-// Sliders: sx, ix, c1, c2, c3; checkboxes o1, o2, o3. 01 = single LED / 1D, f = FFT.
+// Sliders: sx, ix, c1, c2, c3; checkboxes o1, o2, o3. Colours: primary (its W = white mix).
+// 01 = single LED / 1D, f = FFT.
 static const char _data_FX_MODE_COLORLOOP_PULSE[] PROGMEM =
-  "Colorloop Pulse@Colour speed,Depth,Release,Attack,Band,Flash,Wide band,Beats nudge colour;;!;01f;"
-  "sx=20,ix=120,c1=160,c2=40,c3=0,o1=0,o2=1,o3=0";
-static const char _data_FX_MODE_COLORLOOP_PULSE_WHITE[] PROGMEM =
-  "Colorloop Pulse W@Colour speed,Depth,Release,White mix,Band,Flash,Wide band,Beats nudge colour;;!;01f;"
-  "sx=20,ix=120,c1=160,c2=96,c3=0,o1=0,o2=1,o3=0";
+  "Colorloop Pulse@Colour speed,Depth,Release,Attack,Band,Hold white,Wide band,Beats nudge colour;!;!;01f;"
+  "sx=64,ix=210,c1=130,c2=190,c3=0,o1=0,o2=0,o3=1";
+// Bass defaults mimic the original: eases into the bass (~0.3 s), snaps back (~45 ms).
+static const char _data_FX_MODE_COLORLOOP_BASS[] PROGMEM =
+  "Colorloop Bass@Colour speed,Depth,Release,Attack,Band,Hold white,Wide band,Bass nudges colour;!;!;01f;"
+  "sx=64,ix=180,c1=20,c2=230,c3=0,o1=0,o2=0,o3=1";
 
 
 class ColorloopFftUsermod : public Usermod {
@@ -199,9 +219,31 @@ class ColorloopFftUsermod : public Usermod {
     // versions; tools/flash.ps1 re-points presets that used the old one.
     strip.addEffect(255, &mode_colorloop_fft, _data_FX_MODE_COLORLOOP_FFT);
     strip.addEffect(255, &mode_colorloop_pulse, _data_FX_MODE_COLORLOOP_PULSE);
-    strip.addEffect(255, &mode_colorloop_pulse_white, _data_FX_MODE_COLORLOOP_PULSE_WHITE);
+    strip.addEffect(255, &mode_colorloop_bass, _data_FX_MODE_COLORLOOP_BASS);
   }
   void loop() override {}
+
+  // Config > Usermods: beat threshold (0-100 % of full scale)
+  void addToConfig(JsonObject& root) override {
+    JsonObject top = root.createNestedObject(F("Colorloop Pulse"));
+    top[F("beat-threshold")] = pulseBeatThreshold;
+  }
+  bool readFromConfig(JsonObject& root) override {
+    JsonObject top = root[F("Colorloop Pulse")];
+    bool complete = !top.isNull();
+    complete &= getJsonValue(top[F("beat-threshold")], pulseBeatThreshold, (uint8_t)10);
+    if (pulseBeatThreshold > 100) pulseBeatThreshold = 100;
+    return complete;
+  }
+
+  // /json/info: live values from the main segment (0-100 %), for tuning.
+  void addToJsonInfo(JsonObject& root) override {
+    JsonObject user = root[F("u")];
+    if (user.isNull()) user = root.createNestedObject(F("u"));
+    JsonArray arr = user.createNestedArray(F("Colorloop lvl/floor/peak/drive/env %"));
+    arr.add(int(dbgLevel * 100)); arr.add(int(dbgFloor * 100)); arr.add(int(dbgPeak * 100));
+    arr.add(int(dbgDrive * 100)); arr.add(int(dbgEnv * 100));
+  }
 };
 
 static ColorloopFftUsermod colorloop_fft;
