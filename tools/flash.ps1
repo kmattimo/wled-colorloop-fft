@@ -126,5 +126,14 @@ if ($null -ne $oldId -and $oldId -ne $newId) {
     $r = & curl.exe -sS --max-time 30 -F "file=@$out;filename=/presets.json" "$base/upload"
     Write-Host "Re-pointed $count preset segment(s) from effect $oldId to ${newId}: $r"
   }
+  # The boot preset was applied before the rewrite, and WLED won't re-apply the active
+  # preset, so move any segment still showing the old ID over directly.
+  $state = Get-Json '/json/state'
+  $segs = @($state.seg | ForEach-Object { $_ } | Where-Object { $_.fx -eq $oldId } | ForEach-Object { @{ id = $_.id; fx = $newId } })
+  if ($segs.Count -gt 0) {
+    $body = @{ seg = $segs } | ConvertTo-Json -Depth 4 -Compress
+    Invoke-RestMethod -Uri "$base/json/state" -Method Post -ContentType 'application/json' -Body $body | Out-Null
+    Write-Host "Switched $($segs.Count) running segment(s) to effect $newId"
+  }
 }
 Write-Host 'Done.'
