@@ -98,7 +98,12 @@ $resp = & curl.exe @curlArgs "$base/update"
 if ($LASTEXITCODE -ne 0) { throw "Upload failed (curl exit $LASTEXITCODE)" }
 $plain = ($resp -replace '<[^>]+>', ' ' -replace '\s+', ' ').Trim()
 Write-Host "Device says: $plain"
-if ($plain -match '(?i)fail|mismatch|error') { throw "Device rejected the update" }
+if ($plain -notmatch '(?i)Update successful') {
+  if ($plain -match '(?i)not on local subnet') {
+    throw "Device refused: this computer isn't on its subnet. In WLED: Config > Security & Updates, untick 'Only allow update from same network/WiFi' (allows any private-network address), then retry."
+  }
+  throw "Device did not accept the update"
+}
 
 Write-Host 'Waiting for reboot...'
 Start-Sleep -Seconds 10
