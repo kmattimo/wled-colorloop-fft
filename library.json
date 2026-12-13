@@ -1,0 +1,6 @@
+{
+  "name": "wled-colorloop-fft",
+  "version": "1.0.0",
+  "description": "WLED usermod: Colorloop (FFT), a bass-reactive whole-segment colour loop for non-addressable (analog/PWM) RGBW strips",
+  "build": { "libArchive": false }
+}

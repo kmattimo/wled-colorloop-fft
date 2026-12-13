@@ -1,0 +1,136 @@
+# Builds stock WLED (latest stable release) + audioreactive + this usermod for a
+# classic ESP32 (esp32dev), and publishes the firmware as a GitHub release here.
+# Runs daily; does nothing unless WLED released something new or this repo changed.
+name: Build firmware
+
+on:
+  schedule:
+    - cron: "17 9 * * *"   # daily, 09:17 UTC
+  push:
+    branches: [main]
+    paths: ["colorloop_fft.cpp", "library.json", ".github/workflows/build.yml"]
+  workflow_dispatch:
+    inputs:
+      wled_tag:
+        description: "WLED tag to build (empty = latest stable release)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-firmware
+  cancel-in-progress: false
+
+env:
+  PIO_ENV: esp32dev_klfm
+  RELEASE_NAME: ESP32_klfm   # must stay the same: WLED refuses OTA images with a different release name
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pick WLED version and release tag
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          WLED_TAG="${{ inputs.wled_tag }}"
+          if [ -z "$WLED_TAG" ]; then
+            WLED_TAG=$(gh api repos/wled/WLED/releases/latest --jq .tag_name)
+          fi
+          SHORT=${GITHUB_SHA::7}
+          TAG="${WLED_TAG}-fx.${SHORT}"
+          echo "wled_tag=$WLED_TAG" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG"           >> "$GITHUB_OUTPUT"
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists, nothing to do."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out this usermod
+        if: steps.ver.outputs.skip == 'false'
+        uses: actions/checkout@v4
+        with:
+          path: usermod
+
+      - name: Check out WLED ${{ steps.ver.outputs.wled_tag }}
+        if: steps.ver.outputs.skip == 'false'
+        uses: actions/checkout@v4
+        with:
+          repository: wled/WLED
+          ref: ${{ steps.ver.outputs.wled_tag }}
+          path: wled
+
+      - uses: actions/setup-python@v5
+        if: steps.ver.outputs.skip == 'false'
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: wled/requirements.txt
+
+      - uses: actions/setup-node@v4
+        if: steps.ver.outputs.skip == 'false'
+        with:
+          node-version-file: wled/.nvmrc
+          cache: npm
+          cache-dependency-path: wled/package-lock.json
+
+      - uses: actions/cache@v4
+        if: steps.ver.outputs.skip == 'false'
+        with:
+          path: ~/.platformio
+          key: pio-${{ steps.ver.outputs.wled_tag }}-${{ hashFiles('wled/platformio.ini') }}
+          restore-keys: pio-
+
+      - name: Build
+        if: steps.ver.outputs.skip == 'false'
+        working-directory: wled
+        run: |
+          pip install -r requirements.txt
+          npm ci
+          cat > platformio_override.ini <<EOF
+          [platformio]
+          default_envs = ${PIO_ENV}
+
+          [env:${PIO_ENV}]
+          extends = env:esp32dev
+          custom_usermods =
+            audioreactive
+            wled-colorloop-fft = symlink://${GITHUB_WORKSPACE}/usermod
+          build_flags = \${env:esp32dev.build_flags}
+            -D WLED_RELEASE_NAME=\\"${RELEASE_NAME}\\"
+            -D WLED_REPO=\\"${GITHUB_REPOSITORY}\\"
+            -D SERVERNAME="\\"WLED_KLFM\\""
+          EOF
+          cat platformio_override.ini
+          pio run -e "$PIO_ENV"
+
+      - name: Check size and package
+        if: steps.ver.outputs.skip == 'false'
+        id: pkg
+        run: |
+          BIN=wled/.pio/build/${PIO_ENV}/firmware.bin
+          SIZE=$(stat -c %s "$BIN")
+          MAX=$((0x180000))   # app slot in tools/WLED_ESP32_4MB_1MB_FS.csv
+          echo "firmware.bin: $SIZE bytes (slot $MAX)"
+          if [ "$SIZE" -gt "$MAX" ]; then echo "::error::firmware too big for the OTA slot"; exit 1; fi
+          TAG=${{ steps.ver.outputs.tag }}
+          OUT="WLED_${TAG#v}_${RELEASE_NAME}.bin"   # name format WLED's update page looks for
+          cp "$BIN" "$OUT"
+          sha256sum "$OUT" > "$OUT.sha256"
+          echo "file=$OUT" >> "$GITHUB_OUTPUT"
+
+      - name: Publish release
+        if: steps.ver.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ steps.ver.outputs.tag }}" \
+            -R "$GITHUB_REPOSITORY" \
+            --title "WLED ${{ steps.ver.outputs.wled_tag }} + Colorloop (FFT) (${GITHUB_SHA::7})" \
+            --notes "Stock WLED ${{ steps.ver.outputs.wled_tag }} (https://github.com/wled/WLED/releases/tag/${{ steps.ver.outputs.wled_tag }}) + audioreactive + this usermod at ${GITHUB_SHA}. Board: esp32dev. Release name: ${RELEASE_NAME}." \
+            "${{ steps.pkg.outputs.file }}" "${{ steps.pkg.outputs.file }}.sha256"
