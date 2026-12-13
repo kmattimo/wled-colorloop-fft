@@ -105,7 +105,9 @@ under Actions if that happens (or run it by hand with *Run workflow*).
 .\tools\flash.ps1 -Bin .\firmware.bin -SkipValidation   # a local build
 ```
 
-It backs up `cfg.json` and `presets.json` to `~\wled-backups` first. The effect's ID is
+It backs up `cfg.json` and `presets.json` to `~\wled-backups` first.
+If the device has a settings PIN (Config > Security & Updates), put the 4 digits alone in
+`~\.wled\pin`; the script unlocks with it before the backup and again after the reboot. The effect's ID is
 assigned at boot (WLED gives usermod effects the next free slot), so it can change when
 WLED adds effects; the script re-points presets that used the old ID.
 

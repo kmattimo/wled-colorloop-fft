@@ -26,12 +26,29 @@ param(
   [string]$EffectName = 'Colorloop (FFT)',
   [string]$BackupDir = (Join-Path $HOME 'wled-backups'),
   [switch]$SkipValidation,          # tick WLED's "Ignore firmware validation" (release-name check)
-  [switch]$Force
+  [switch]$Force,
+  # WLED settings PIN (Config > Security & Updates), 4 digits, alone in this file. If the file
+  # is missing, no PIN is sent (fine while the device has no PIN). Never printed.
+  [string]$PinFile = (Join-Path $HOME '.wled\pin')
 )
 $ErrorActionPreference = 'Stop'
 $base = "http://$Device"
 
 function Get-Json($path) { Invoke-RestMethod -Uri "$base$path" -TimeoutSec 15 }
+
+# Unlock the settings PIN for 15 minutes (WLED locks it again on reboot).
+$pin = if (Test-Path $PinFile) { (Get-Content $PinFile -Raw).Trim() } else { '' }
+if ($pin -and $pin -notmatch '^\d{4}$') { throw "$PinFile must contain just the 4-digit PIN" }
+function Unlock-Pin {
+  if (-not $pin) { return }
+  $body = @{ pin = $pin } | ConvertTo-Json -Compress
+  Invoke-RestMethod -Uri "$base/json/state" -Method Post -ContentType 'application/json' -Body $body -WhatIf:$false | Out-Null
+}
+function Assert-Unlocked([string]$text) {
+  if ($text -match 'unlock settings using PIN') {
+    throw "Device is PIN-locked: $(if ($pin) { "the PIN in $PinFile was rejected" } else { "put the PIN in $PinFile" }). (After a wrong PIN WLED ignores attempts for 3 s.)"
+  }
+}
 function Get-EffectId($name) {
   # PS 5.1 returns a JSON array as one object; ForEach-Object unrolls it
   $eff = @(Get-Json '/json/eff' | ForEach-Object { $_ })
@@ -46,6 +63,7 @@ $oldId = Get-EffectId $EffectName
 Write-Host "'$EffectName' is effect $(if ($null -ne $oldId) { $oldId } else { '(not present)' })"
 
 # --- backup --------------------------------------------------------------------------------
+Unlock-Pin
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $bdir = Join-Path $BackupDir "$Device-$stamp"
 New-Item -ItemType Directory -Force $bdir -WhatIf:$false | Out-Null
@@ -97,7 +115,8 @@ $curlArgs += @('-F', "update=@$fw")
 $resp = & curl.exe @curlArgs "$base/update"
 if ($LASTEXITCODE -ne 0) { throw "Upload failed (curl exit $LASTEXITCODE)" }
 $plain = ($resp -replace '<[^>]+>', ' ' -replace '\s+', ' ').Trim()
-Write-Host "Device says: $plain"
+Assert-Unlocked $plain
+Write-Host "Device says: $(if ($plain -match '(?i)Update successful') { 'Update successful' } else { $plain })"
 if ($plain -notmatch '(?i)Update successful') {
   if ($plain -match '(?i)not on local subnet') {
     throw "Device refused: this computer isn't on its subnet. In WLED: Config > Security & Updates, untick 'Only allow update from same network/WiFi' (allows any private-network address), then retry."
@@ -128,7 +147,9 @@ if ($null -ne $oldId -and $oldId -ne $newId) {
     $fixed = [regex]::Replace($text, $pattern, '"fx":' + $newId)
     $out = Join-Path $tmp 'presets.json'
     [IO.File]::WriteAllText($out, $fixed, (New-Object Text.UTF8Encoding $false))
+    Unlock-Pin   # the reboot locked it again
     $r = & curl.exe -sS --max-time 30 -F "file=@$out;filename=/presets.json" "$base/upload"
+    Assert-Unlocked "$r"
     Write-Host "Re-pointed $count preset segment(s) from effect $oldId to ${newId}: $r"
   }
   # The boot preset was applied before the rewrite, and WLED won't re-apply the active
