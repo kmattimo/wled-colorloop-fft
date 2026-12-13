@@ -14,6 +14,36 @@ the whole strip is one colour. It needs the `audioreactive` usermod for real inp
 | Release Time (c1) | how slowly the light recovers after a hit | 160 |
 | React Speed (c2) | how much bass speeds up the colour cycle | 64 |
 
+### Colorloop Pulse / Colorloop Pulse W (v2)
+
+Same idea, rebuilt for subtle, controllable results. Differences from v1:
+- reacts to **beats** (a jump above the band's own ~1 s average), not to loudness, so a
+  sustained bassline or a loud track doesn't hold the light down;
+- you choose the **frequency band**;
+- attack/release are real times, so they feel the same at any FPS;
+- smooth floating-point envelope (no coarse 8-bit steps on slow fades);
+- uses the segment's palette if one is selected, otherwise a rainbow.
+
+| Control | Pulse | Pulse W |
+| --- | --- | --- |
+| Colour speed (sx) | colour-loop speed (same scale as v1) | same |
+| Depth (ix) | how far the light dips (or flashes); low = subtle | same |
+| Release (c1) | fade-back time, 30 ms - 3 s (160 ~ 0.5 s) | same |
+| Custom 2 (c2) | **Attack**: 5 - 500 ms (40 ~ 10 ms) | **White mix**: adds W for softer, pastel colours |
+| Band (c3) | frequency band, see below | same |
+| Flash (o1) | brighten on beats instead of dipping | same |
+| Wide band (o2) | use band - 1 .. band + 1 | same |
+| Beats nudge colour (o3) | colour loop speeds up during hits | same |
+
+The Band slider runs 0-31; every 2 steps is one of audioreactive's 16 bands (at its
+default 22 kHz sampling): 0-1 = 43-86 Hz (sub-bass), 2-3 = 86-129, 4-5 = 129-216,
+6-7 = 216-301, 8-9 = 301-430, 10-11 = 430-560, 12-13 = 560-818, 14-15 = 818-1120,
+16-17 = 1.1-1.4 kHz, 18-19 = 1.4-1.9 kHz, 20-21 = 1.9-2.4 kHz, 22-23 = 2.4-3 kHz,
+24-25 = 3-3.7 kHz, 26-27 = 3.7-4.5 kHz, 28-29 = 4.5-7.1 kHz, 30-31 = 7.1-9.3 kHz.
+
+v1 note: since WLED 16, rainbow effects take their white channel from the segment's
+primary colour. If v1 looks washed out on RGBW, set the primary colour's W to 0.
+
 ## How it stays "stock"
 
 WLED's source is never modified. WLED 16+ can load a usermod from a git URL, so a
